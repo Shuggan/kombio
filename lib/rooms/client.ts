@@ -34,25 +34,53 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
   return data;
 }
 
+function optimisticApply(room: RoomView, action: GameAction): RoomView {
+  if (action.type === "peek_done" && room.game) {
+    return {
+      ...room,
+      players: room.players.map((p) =>
+        p.isYou ? { ...p, peekedDone: true } : p,
+      ),
+    };
+  }
+  if (action.type === "play_again") {
+    return {
+      ...room,
+      status: "lobby",
+      game: null,
+      players: room.players.map((p) => ({
+        ...p,
+        ready: p.isHost,
+        peekedDone: false,
+      })),
+    };
+  }
+  return room;
+}
+
 export function useRoom(roomId: string | null, token: string | null) {
   const [room, setRoom] = useState<RoomView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState(false);
-  const roomRef = useRef(room);
-  roomRef.current = room;
+  const versionRef = useRef(0);
+  const actingRef = useRef(false);
 
   const refresh = useCallback(async () => {
     if (!roomId || !token) return;
     try {
       const res = await fetch(
-        `/api/rooms/${roomId}?token=${encodeURIComponent(token)}`,
+        `/api/rooms/${roomId}?token=${encodeURIComponent(token)}&_=${Date.now()}`,
         { cache: "no-store" },
       );
       const data = (await res.json()) as { room?: RoomView; error?: string };
       if (!res.ok) throw new Error(data.error || "Failed to load room");
-      setRoom(data.room!);
+      const next = data.room!;
+      // Don't regress while an optimistic action is in flight unless server is ahead
+      if (actingRef.current && next.version < versionRef.current) return;
+      versionRef.current = Math.max(versionRef.current, next.version);
+      setRoom(next);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Error");
@@ -64,32 +92,47 @@ export function useRoom(roomId: string | null, token: string | null) {
   useEffect(() => {
     void refresh();
     if (!roomId || !token) return;
-    const id = setInterval(() => {
-      // Don't clobber in-flight optimistic updates mid-action
-      if (!acting) void refresh();
-    }, 1000);
+    const id = setInterval(() => void refresh(), 400);
     return () => clearInterval(id);
-  }, [refresh, roomId, token, acting]);
+  }, [refresh, roomId, token]);
 
   const act = useCallback(
     async (action: GameAction) => {
       if (!roomId || !token) return;
+      actingRef.current = true;
       setActing(true);
       setActionError(null);
+
+      // Optimistic UI so everyone feels instant
+      setRoom((prev) => {
+        if (!prev) return prev;
+        const optimistic = optimisticApply(prev, action);
+        versionRef.current = Math.max(versionRef.current, optimistic.version);
+        return optimistic;
+      });
+
       try {
-        // Server already retries conflicts; client retries once more on 409
-        for (let i = 0; i < 3; i++) {
+        // Server serializes + retries; client also retries silently
+        for (let i = 0; i < 8; i++) {
           try {
             const data = await postJson<{ room: RoomView }>(
               `/api/rooms/${roomId}/action`,
               { token, action },
             );
+            versionRef.current = Math.max(versionRef.current, data.room.version);
             setRoom(data.room);
+            setActionError(null);
             return;
           } catch (e) {
             const status = (e as Error & { status?: number }).status;
-            if (status === 409 && i < 2) {
-              await new Promise((r) => setTimeout(r, 80 * (i + 1)));
+            const msg = e instanceof Error ? e.message : "";
+            // Never surface conflict noise — keep retrying
+            if (
+              (status === 409 ||
+                /updated by someone else|RETRY/i.test(msg)) &&
+              i < 7
+            ) {
+              await new Promise((r) => setTimeout(r, 50 + i * 40));
               continue;
             }
             throw e;
@@ -97,10 +140,13 @@ export function useRoom(roomId: string | null, token: string | null) {
         }
       } catch (e) {
         const message = e instanceof Error ? e.message : "Action failed";
-        setActionError(message);
+        // Still hide conflict wording
+        if (!/updated by someone else|RETRY/i.test(message)) {
+          setActionError(message);
+        }
         await refresh();
-        throw e;
       } finally {
+        actingRef.current = false;
         setActing(false);
       }
     },
@@ -110,18 +156,52 @@ export function useRoom(roomId: string | null, token: string | null) {
   const setReady = useCallback(
     async (ready: boolean) => {
       if (!roomId || !token) return;
+      actingRef.current = true;
       setActing(true);
       setActionError(null);
+
+      setRoom((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          players: prev.players.map((p) =>
+            p.isYou ? { ...p, ready } : p,
+          ),
+        };
+      });
+
       try {
-        const data = await postJson<{ room: RoomView }>(
-          `/api/rooms/${roomId}/ready`,
-          { token, ready },
-        );
-        setRoom(data.room);
+        for (let i = 0; i < 8; i++) {
+          try {
+            const data = await postJson<{ room: RoomView }>(
+              `/api/rooms/${roomId}/ready`,
+              { token, ready },
+            );
+            versionRef.current = Math.max(versionRef.current, data.room.version);
+            setRoom(data.room);
+            return;
+          } catch (e) {
+            const status = (e as Error & { status?: number }).status;
+            const msg = e instanceof Error ? e.message : "";
+            if (
+              (status === 409 ||
+                /updated by someone else|RETRY/i.test(msg)) &&
+              i < 7
+            ) {
+              await new Promise((r) => setTimeout(r, 50 + i * 40));
+              continue;
+            }
+            throw e;
+          }
+        }
       } catch (e) {
-        setActionError(e instanceof Error ? e.message : "Ready failed");
+        const message = e instanceof Error ? e.message : "Ready failed";
+        if (!/updated by someone else|RETRY/i.test(message)) {
+          setActionError(message);
+        }
         await refresh();
       } finally {
+        actingRef.current = false;
         setActing(false);
       }
     },

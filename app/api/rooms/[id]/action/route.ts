@@ -1,9 +1,5 @@
 import { NextResponse } from "next/server";
-import {
-  applyAction,
-  ConflictError,
-  type GameAction,
-} from "@/lib/rooms/actions";
+import { applyAction, type GameAction } from "@/lib/rooms/actions";
 import { buildRoomView } from "@/lib/rooms/view";
 
 export async function POST(
@@ -24,7 +20,11 @@ export async function POST(
     return NextResponse.json({ room: view });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Action failed";
-    const status = error instanceof ConflictError ? 409 : 400;
-    return NextResponse.json({ error: message }, { status });
+    // Conflicts are retried inside mutateRoom — if we still fail, ask client to retry quietly
+    const isConflict = /updated by someone else|Could not update room/i.test(message);
+    return NextResponse.json(
+      { error: isConflict ? "RETRY" : message },
+      { status: isConflict ? 409 : 400 },
+    );
   }
 }
