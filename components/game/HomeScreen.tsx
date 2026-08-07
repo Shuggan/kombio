@@ -171,10 +171,10 @@ export function LobbyPanel({
         </p>
         <p className="mt-1 text-xs text-white/40">
           {seatsOpen > 0
-            ? `Waiting for ${seatsOpen} more · ${players.filter((p) => p.ready).length}/${players.length} ready`
+            ? `${players.length}/4 joined · scan QR to join`
             : allReady
-              ? "Starting…"
-              : "All seats filled — tap Ready"}
+              ? "All ready — dealing…"
+              : `${players.filter((p) => p.ready).length}/4 ready — everyone tap Ready`}
         </p>
       </div>
 

@@ -22,10 +22,14 @@ export function MultiplayerTable({
   room,
   onReady,
   onAction,
+  actionError,
+  acting,
 }: {
   room: RoomView;
   onReady: (ready: boolean) => void;
   onAction: (action: GameAction) => Promise<void>;
+  actionError?: string | null;
+  acting?: boolean;
 }) {
   const you = room.players.find((p) => p.isYou)!;
 
@@ -213,7 +217,12 @@ export function MultiplayerTable({
               highlightSlot={(s) => canMatchHighlight(you, s)}
               onSlotClick={(slot) => void onSlot(you.id, slot)}
             />
-            <ActionDock room={room} onAction={onAction} />
+            <ActionDock
+              room={room}
+              onAction={onAction}
+              actionError={actionError}
+              acting={acting}
+            />
           </div>
         </div>
       </div>
@@ -261,34 +270,52 @@ export function MultiplayerTable({
 function ActionDock({
   room,
   onAction,
+  actionError,
+  acting,
 }: {
   room: RoomView;
   onAction: (action: GameAction) => Promise<void>;
+  actionError?: string | null;
+  acting?: boolean;
 }) {
   const game = room.game!;
   const you = room.youId;
+  const youPlayer = room.players.find((p) => p.isYou);
 
   return (
     <div className="flex min-h-[52px] w-full max-w-lg flex-col items-center justify-center gap-2 px-2">
+      {actionError && (
+        <p className="text-center text-xs text-red-400">{actionError}</p>
+      )}
       <AnimatePresence mode="wait">
         <motion.div
-          key={`${game.phase}-${game.message}-${game.isYourTurn}`}
+          key={
+            game.phase === "peek"
+              ? `peek-${youPlayer?.peekedDone ? "done" : "open"}`
+              : `${game.phase}-${game.isYourTurn}-${game.drawn?.id ?? ""}-${game.power?.kind ?? ""}-${game.pendingMismatch ? "mm" : ""}`
+          }
           initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0 }}
           className="flex flex-col items-center gap-2"
         >
-          {game.phase === "peek" && !room.players.find((p) => p.isYou)?.peekedDone && (
+          {game.phase === "peek" && !youPlayer?.peekedDone && (
             <>
               <Prompt>Memorize your bottom cards</Prompt>
-              <Primary onClick={() => void onAction({ type: "peek_done" })}>
-                Continue
+              <Primary
+                disabled={acting}
+                onClick={() => void onAction({ type: "peek_done" })}
+              >
+                {acting ? "Saving…" : "Continue"}
               </Primary>
             </>
           )}
 
-          {game.phase === "peek" && room.players.find((p) => p.isYou)?.peekedDone && (
-            <Prompt muted>Waiting for others…</Prompt>
+          {game.phase === "peek" && youPlayer?.peekedDone && (
+            <Prompt muted>
+              Waiting for others… (
+              {room.players.filter((p) => p.peekedDone).length}/{room.players.length})
+            </Prompt>
           )}
 
           {game.phase === "mismatch_resolve" &&
@@ -427,10 +454,20 @@ function Prompt({ children, muted }: { children: ReactNode; muted?: boolean }) {
   );
 }
 
-function Primary({ children, onClick }: { children: ReactNode; onClick: () => void }) {
+function Primary({
+  children,
+  onClick,
+  disabled,
+}: {
+  children: ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+}) {
   return (
     <Button
-      className="h-10 rounded-full bg-white px-6 font-semibold text-black hover:bg-neutral-200"
+      type="button"
+      disabled={disabled}
+      className="h-10 rounded-full bg-white px-6 font-semibold text-black hover:bg-neutral-200 disabled:opacity-50"
       onClick={onClick}
     >
       {children}

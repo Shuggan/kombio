@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { GameAction } from "@/lib/rooms/actions";
 import type { RoomView } from "@/lib/rooms/types";
 
@@ -17,17 +17,39 @@ export function saveToken(roomId: string, token: string) {
   localStorage.setItem(tokenKey(roomId), token);
 }
 
+async function postJson<T>(url: string, body: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json()) as T & { error?: string };
+  if (!res.ok) {
+    const err = new Error(data.error || "Request failed") as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
 export function useRoom(roomId: string | null, token: string | null) {
   const [room, setRoom] = useState<RoomView | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [acting, setActing] = useState(false);
+  const roomRef = useRef(room);
+  roomRef.current = room;
 
   const refresh = useCallback(async () => {
     if (!roomId || !token) return;
     try {
-      const res = await fetch(`/api/rooms/${roomId}?token=${encodeURIComponent(token)}`, {
-        cache: "no-store",
-      });
+      const res = await fetch(
+        `/api/rooms/${roomId}?token=${encodeURIComponent(token)}`,
+        { cache: "no-store" },
+      );
       const data = (await res.json()) as { room?: RoomView; error?: string };
       if (!res.ok) throw new Error(data.error || "Failed to load room");
       setRoom(data.room!);
@@ -42,27 +64,45 @@ export function useRoom(roomId: string | null, token: string | null) {
   useEffect(() => {
     void refresh();
     if (!roomId || !token) return;
-    const id = setInterval(() => void refresh(), 900);
+    const id = setInterval(() => {
+      // Don't clobber in-flight optimistic updates mid-action
+      if (!acting) void refresh();
+    }, 1000);
     return () => clearInterval(id);
-  }, [refresh, roomId, token]);
+  }, [refresh, roomId, token, acting]);
 
   const act = useCallback(
     async (action: GameAction) => {
       if (!roomId || !token) return;
-      const res = await fetch(`/api/rooms/${roomId}/action`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, action }),
-      });
-      const data = (await res.json()) as { room?: RoomView; error?: string };
-      if (!res.ok) {
-        if (res.status === 409) {
-          await refresh();
-          return;
+      setActing(true);
+      setActionError(null);
+      try {
+        // Server already retries conflicts; client retries once more on 409
+        for (let i = 0; i < 3; i++) {
+          try {
+            const data = await postJson<{ room: RoomView }>(
+              `/api/rooms/${roomId}/action`,
+              { token, action },
+            );
+            setRoom(data.room);
+            return;
+          } catch (e) {
+            const status = (e as Error & { status?: number }).status;
+            if (status === 409 && i < 2) {
+              await new Promise((r) => setTimeout(r, 80 * (i + 1)));
+              continue;
+            }
+            throw e;
+          }
         }
-        throw new Error(data.error || "Action failed");
+      } catch (e) {
+        const message = e instanceof Error ? e.message : "Action failed";
+        setActionError(message);
+        await refresh();
+        throw e;
+      } finally {
+        setActing(false);
       }
-      setRoom(data.room!);
     },
     [roomId, token, refresh],
   );
@@ -70,47 +110,43 @@ export function useRoom(roomId: string | null, token: string | null) {
   const setReady = useCallback(
     async (ready: boolean) => {
       if (!roomId || !token) return;
-      const res = await fetch(`/api/rooms/${roomId}/ready`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, ready }),
-      });
-      const data = (await res.json()) as { room?: RoomView; error?: string };
-      if (!res.ok) throw new Error(data.error || "Ready failed");
-      setRoom(data.room!);
+      setActing(true);
+      setActionError(null);
+      try {
+        const data = await postJson<{ room: RoomView }>(
+          `/api/rooms/${roomId}/ready`,
+          { token, ready },
+        );
+        setRoom(data.room);
+      } catch (e) {
+        setActionError(e instanceof Error ? e.message : "Ready failed");
+        await refresh();
+      } finally {
+        setActing(false);
+      }
     },
-    [roomId, token],
+    [roomId, token, refresh],
   );
 
-  return { room, error, loading, refresh, act, setReady };
+  return {
+    room,
+    error,
+    actionError,
+    loading,
+    acting,
+    refresh,
+    act,
+    setReady,
+  };
 }
 
 export async function apiCreateRoom(name: string) {
-  const res = await fetch("/api/rooms", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
-  const data = (await res.json()) as {
-    token?: string;
-    room?: RoomView;
-    error?: string;
-  };
-  if (!res.ok) throw new Error(data.error || "Create failed");
-  return data as { token: string; room: RoomView };
+  return postJson<{ token: string; room: RoomView }>("/api/rooms", { name });
 }
 
 export async function apiJoinRoom(roomId: string, name: string) {
-  const res = await fetch(`/api/rooms/${roomId}/join`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
-  const data = (await res.json()) as {
-    token?: string;
-    room?: RoomView;
-    error?: string;
-  };
-  if (!res.ok) throw new Error(data.error || "Join failed");
-  return data as { token: string; room: RoomView };
+  return postJson<{ token: string; room: RoomView }>(
+    `/api/rooms/${roomId}/join`,
+    { name },
+  );
 }

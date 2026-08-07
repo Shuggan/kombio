@@ -525,10 +525,11 @@ export function callCambio(state: GameState, playerId: PlayerId): GameState {
   if (state.cambioCaller) return state;
 
   const next = patchPlayer(state, playerId, { calledCambio: true });
+  // Counts the caller's call + each opponent's final turn, then reveal.
   return advanceTurn({
     ...next,
     cambioCaller: playerId,
-    finalTurnsLeft: next.turnOrder.length, // decrement each advance including this
+    finalTurnsLeft: next.turnOrder.length,
     message: `${next.players[playerId]!.name} called KOMBIO!`,
   });
 }
@@ -537,12 +538,17 @@ function checkAutoCambio(state: GameState, playerId: PlayerId): GameState {
   if (state.cambioCaller) return state;
   if (cardCount(state.players[playerId]!.slots) > 0) return state;
 
-  return {
-    ...patchPlayer(state, playerId, { calledCambio: true }),
+  const next = patchPlayer(state, playerId, { calledCambio: true });
+  const withCaller: GameState = {
+    ...next,
     cambioCaller: playerId,
-    finalTurnsLeft: state.turnOrder.length,
+    finalTurnsLeft: next.turnOrder.length,
     message: `${state.players[playerId]!.name} shed all cards — KOMBIO!`,
   };
+  if (currentPlayerId(withCaller) === playerId) {
+    return advanceTurn(withCaller);
+  }
+  return withCaller;
 }
 
 function addPenaltyCard(
@@ -748,33 +754,34 @@ export function advanceTurn(state: GameState): GameState {
     peekFor: null,
   };
 
-  // Reset match attempts for the player who just finished when we move
-  const finishingId = currentPlayerId(next);
-
+  // If KOMBIO was called, each completed turn (including the call) burns one slot
   if (next.cambioCaller) {
-    const remaining = next.finalTurnsLeft - 1;
-    if (remaining <= 0) return revealHands(next);
-    next = { ...next, finalTurnsLeft: remaining };
+    const left = next.finalTurnsLeft - 1;
+    next = { ...next, finalTurnsLeft: left };
+    if (left <= 0) {
+      return revealHands(next);
+    }
   }
 
+  // Next seat clockwise, skipping the caller
   let idx = next.currentTurn;
   for (let i = 0; i < next.turnOrder.length; i++) {
     idx = (idx + 1) % next.turnOrder.length;
-    const pid = next.turnOrder[idx]!;
-    if (next.players[pid]!.calledCambio && next.cambioCaller === pid) continue;
-    break;
+    if (next.turnOrder[idx] !== next.cambioCaller) break;
   }
 
-  // Reset match attempts for incoming player
-  next = patchPlayer(next, finishingId, { matchAttemptsThisTurn: 0 });
-  const incoming = next.turnOrder[idx]!;
-  next = patchPlayer(next, incoming, { matchAttemptsThisTurn: 0 });
+  const players = { ...next.players };
+  for (const id of next.turnOrder) {
+    players[id] = { ...players[id]!, matchAttemptsThisTurn: 0 };
+  }
 
+  const incoming = next.turnOrder[idx]!;
   return {
     ...next,
+    players,
     currentTurn: idx,
     phase: "turn_draw" as Phase,
-    message: `${next.players[incoming]!.name}'s turn`,
+    message: `${players[incoming]!.name}'s turn`,
   };
 }
 

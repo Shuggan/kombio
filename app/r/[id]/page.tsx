@@ -30,7 +30,10 @@ export default function RoomPage() {
     }
   }, [roomId]);
 
-  const { room, error, loading, act, setReady } = useRoom(roomId, token);
+  const { room, error, actionError, loading, acting, act, setReady } = useRoom(
+    roomId,
+    token,
+  );
 
   async function join() {
     setBusy(true);
@@ -97,6 +100,8 @@ export default function RoomPage() {
       room={room}
       onReady={(ready) => void setReady(ready)}
       onAction={act}
+      actionError={actionError}
+      acting={acting}
     />
   );
 }
