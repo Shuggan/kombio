@@ -301,21 +301,33 @@ function ActionDock({
         >
           {game.phase === "peek" && !youPlayer?.peekedDone && (
             <>
-              <Prompt>Memorize your bottom cards</Prompt>
+              <Prompt>Look at your bottom two cards, then ready up</Prompt>
               <Primary
                 disabled={acting}
                 onClick={() => void onAction({ type: "peek_done" })}
               >
-                {acting ? "Saving…" : "Continue"}
+                {acting ? "…" : "Ready"}
               </Primary>
             </>
           )}
 
           {game.phase === "peek" && youPlayer?.peekedDone && (
-            <Prompt muted>
-              Waiting for others… (
-              {room.players.filter((p) => p.peekedDone).length}/{room.players.length})
-            </Prompt>
+            <div className="flex flex-col items-center gap-2">
+              <Prompt>Ready — waiting for everyone to peek</Prompt>
+              <ul className="w-full min-w-[200px] space-y-1">
+                {room.players.map((p) => (
+                  <li
+                    key={p.id}
+                    className="flex items-center justify-between text-xs text-white/50"
+                  >
+                    <span>{p.isYou ? "You" : p.name}</span>
+                    <span className={p.peekedDone ? "text-emerald-400" : "text-white/30"}>
+                      {p.peekedDone ? "Ready" : "Peeking…"}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
 
           {game.phase === "mismatch_resolve" &&

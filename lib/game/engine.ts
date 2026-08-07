@@ -171,7 +171,7 @@ export function finishPeek(state: GameState, playerId: PlayerId): GameState {
 
   const allDone = next.turnOrder.every((id) => next.players[id]!.peekedDone);
   if (!allDone) {
-    return { ...next, message: "Waiting for others to peek…" };
+    return { ...next, message: "Ready — waiting for everyone to peek" };
   }
 
   return {
